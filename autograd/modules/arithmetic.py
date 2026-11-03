@@ -1,9 +1,27 @@
 from typing import Dict
 import numpy as np
-from autograd.modules.base import Module, ScalarFunctionModule
+from autograd.modules.base import Module, ScalarFunctionModule, Optional
+
+
+class Identity(ScalarFunctionModule):
+    def __init__(self, operand: Optional[Module] = None):
+        super().__init__(
+            inputs={"operand": operand}
+        )
+
+    def evaluate_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> float:
+        return inputs['operand']
+
+    def d_inputs_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> Dict[str, float]:
+        return {
+            'operand' : 1.0
+        }
+
+    def d_parameters_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> Dict[str, float]:
+        return {}
 
 class AdditionModule(ScalarFunctionModule):
-    def __init__(self, left: Module, right: Module):
+    def __init__(self, left: Optional[Module] = None, right: Optional[Module] = None):
         super().__init__(
             inputs={"left": left, "right": right}
         )
@@ -36,7 +54,7 @@ class AdditionModule(ScalarFunctionModule):
         return other.expression()
 
 class SubtractionModule(ScalarFunctionModule):
-    def __init__(self, left: Module, right: Module):
+    def __init__(self, left: Optional[Module] = None, right: Optional[Module] = None):
         super().__init__(
             inputs={"left": left, "right": right}
         )
@@ -71,7 +89,7 @@ class SubtractionModule(ScalarFunctionModule):
         return f"{left_str} - {right_str}"
 
 class MultiplicationModule(ScalarFunctionModule):
-    def __init__(self, left: Module, right: Module):
+    def __init__(self, left: Optional[Module] = None, right: Optional[Module] = None):
         super().__init__(
             inputs={"left": left, "right": right}
         )
@@ -110,7 +128,7 @@ class MultiplicationModule(ScalarFunctionModule):
         return f"{left_str} * {right_str}"
 
 class DivisionModule(ScalarFunctionModule):
-    def __init__(self, numerator: Module, denominator: Module):
+    def __init__(self, numerator: Optional[Module] = None, denominator: Optional[Module] = None):
         super().__init__(
             inputs={"numerator": numerator, "denominator": denominator}
         )
@@ -150,7 +168,7 @@ class DivisionModule(ScalarFunctionModule):
         return f"{numerator_str} / {denominator_str}"
 
 class NegationModule(ScalarFunctionModule):
-    def __init__(self, operand: Module):
+    def __init__(self, operand: Optional[Module] = None):
         super().__init__(
             inputs={"operand": operand}
         )
@@ -189,7 +207,7 @@ class NegationModule(ScalarFunctionModule):
         return other.expression()
 
 class PowerModule(ScalarFunctionModule):
-    def __init__(self, base: Module, exponent: Module):
+    def __init__(self, base: Optional[Module] = None, exponent: Optional[Module] = None):
         super().__init__(
             inputs={"base": base, "exponent": exponent}
         )
@@ -220,7 +238,7 @@ class PowerModule(ScalarFunctionModule):
         return f"({base.expression()}) ** ({exponent.expression()})"
 
 class ExponentialModule(ScalarFunctionModule):
-    def __init__(self, operand: Module):
+    def __init__(self, operand: Optional[Module] = None):
         super().__init__(
             inputs={"operand": operand}
         )
@@ -241,7 +259,7 @@ class ExponentialModule(ScalarFunctionModule):
         return f"exp({operand.expression()})"
 
 class LogarithmModule(ScalarFunctionModule):
-    def __init__(self, operand: Module):
+    def __init__(self, operand: Optional[Module] = None):
         super().__init__(
             inputs={"operand": operand}
         )

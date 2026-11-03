@@ -10,7 +10,9 @@ from autograd.modules.arithmetic import (
     ExponentialModule,
     LogarithmModule
 )
+from autograd.modules.scalars import Variable
 from autograd.modules.activations import (
-    TanhModule,
-    ReLUModule
+    Tanh,
+    ReLU,
+    GELU
 )

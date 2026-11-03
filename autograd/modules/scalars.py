@@ -35,6 +35,7 @@ class Variable(Module):
     def __init__(self, name: str):
         super().__init__()
         self.name = name
+        self.folded_by : Optional[Module] = None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Variable):

@@ -21,7 +21,8 @@ if TYPE_CHECKING:
         TanhModule,
         ReLUModule
     )
-    from autograd.modules.scalars import Variable, Parameter
+    from autograd.modules.scalars import Variable
+    from autograd.modules.composition import SingleInputFoldedModule, FoldedModule
 
 ModuleInputType = Union['Module', float, int, np.ndarray]
 ScalarResult = Union[float, Dict[str, float]]
@@ -33,31 +34,59 @@ class UnassignedError(Exception):
 class NoValueError(Exception):
     pass
 
+class MissingInputError(Exception):
+    pass
 
 class Module(metaclass=abc.ABCMeta):
-    # Makes `array * module` call Module.__rmul__ instead of numpy looping over the module.
     __array_ufunc__ = None
 
-    def __init__(self, inputs: Dict[str, Module] = None, parameters: ValueDictType = None):
+    def __init__(
+        self,
+        inputs: Dict[str, Optional[Module]] = None,
+        parameters: ValueDictType = None
+    ):
         self.inputs: Dict[str, Module] = inputs or {}
         self.id = id(self)
         self.value : Optional[np.ndarray] = None
-        # Gradient of the final output (the module backward() was called on) w.r.t. this module.
         self.grad : Optional[np.ndarray] = None
         self.parameter_grads : Optional[KeyedVector] = None
         self.parameters = KeyedVector(parameters)
+
+    def set_parameters(self, parameters : KeyedVector):
+        self.parameters = parameters
+
+    def set_input(self, name : str, input_ : Optional[Module]):
+        self.inputs[name] = input_
+
+    def missing_inputs(self) -> List[str]:
+        return [name for name, module in self.inputs.items() if module is None]
+
+    def has_all_inputs(self) -> bool:
+        return len(self.missing_inputs()) == 0
+
+    def input_items(self, raise_errors : bool = True) -> List[Tuple[str, Module]]:
+        inputs = []
+        for name, input_ in self.inputs.items():
+            if input_ is None:
+                if raise_errors:
+                    raise MissingInputError(f"Module needs input '{name}'")
+                continue
+            inputs.append((name, input_))
+        return inputs
+
+    def input_modules(self, raise_errors : bool = True) -> List[Module]:
+        return [module for _, module in self.input_items(raise_errors)]
 
     def _add_modules(self, modules: List[Module], explored: Set[int]):
         if self.id in explored:
             return
         explored.add(self.id)
-        for input_ in self.inputs.values():
+        for input_ in self.input_modules(raise_errors=False):
             input_._add_modules(modules, explored)
         modules.append(self)
 
     @cached_property
     def modules(self) -> List[Module]:
-        """All modules in the graph, ordered so every module comes after its inputs."""
         modules = []
         self._add_modules(modules, set())
         return modules
@@ -76,7 +105,7 @@ class Module(metaclass=abc.ABCMeta):
 
     def _get_ids_to_variables(self) -> Dict[int, Variable]:
         variables: Dict[int, Variable] = {}
-        for input_ in self.inputs.values():
+        for input_ in self.input_modules():
             variables = variables | input_._get_ids_to_variables()
         return variables
 
@@ -95,8 +124,9 @@ class Module(metaclass=abc.ABCMeta):
 
     def expression(self) -> str:
         class_name = self.__class__.__name__
+        _sub_expression = lambda inp : inp.expression() if isinstance(inp, Module) else "None"
         input_str = ", ".join([
-            f"{name}={inp.expression()}"
+            f"{name}={_sub_expression(inp)}"
             for name, inp in self.inputs.items()
         ])
         return f"{class_name}({input_str})"
@@ -196,15 +226,29 @@ class Module(metaclass=abc.ABCMeta):
     def d_parameters(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
         raise NotImplementedError
 
-    def _input_values(self) -> Dict[str, float]:
+    def _input_values(self) -> Dict[str, np.ndarray]:
         return {
             name : input_.value
             for (name, input_) in self.inputs.items()
         }
 
-    def forward(self, variables: ValueDictType) -> np.ndarray:
-        self.check_variables(variables)
-        self.assign_variables(variables)
+    def _create_one_variable_map(self, x : np.ndarray) -> ValueDictType:
+        if len(self.variables) != 1:
+            raise ValueError(f"Must have one variable to pass in array, variables: {self.variables.keys()}")
+        name = list(self.variables)[0]
+        return {name : x}
+
+    def forward(self, variables: Union[ValueDictType, np.ndarray]) -> np.ndarray:
+        if isinstance(variables, np.ndarray):
+            variables_ = self._create_one_variable_map(variables)
+        else:
+            variables_ = variables
+        self.check_variables(variables_)
+        variables_numpy = {
+            key : to_numpy(value)
+            for key, value in variables_.items()
+        }
+        self.assign_variables(variables_numpy)
         for module in self.modules:
             module.value = module.evaluate(module._input_values())
         return self.value
@@ -230,19 +274,32 @@ class Module(metaclass=abc.ABCMeta):
             for (parameter_name, jacobian) in jacobians.items()
         })
 
-    def backward(self) -> KeyedVector:
+    def fold(self, names : Optional[Dict[str, str]] = None, single_input: bool = False) -> FoldedModule:
+        from autograd.modules.composition import SingleInputFoldedModule, FoldedModule
+        if single_input:
+            return SingleInputFoldedModule(self)
+        return FoldedModule(self, names)
+
+    def backward(self, seed : Optional[np.ndarray] = None) -> KeyedVector:
         if self.value is None:
             raise NoValueError(
                 f"{self.__class__.__name__} has no value; call forward() before backward()."
             )
-        if self.value.ndim != 0:
+        if seed is None:
+            if self.value.size != 1:
+                raise ValueError(
+                    f"backward() without a seed needs a single-element output, but "
+                    f"{self.__class__.__name__} has output shape {self.value.shape}."
+                )
+            seed = np.ones(self.value.shape)
+        elif np.shape(seed) != self.value.shape:
             raise ValueError(
-                f"backward() needs a scalar output, but {self.__class__.__name__} "
+                f"seed has shape {np.shape(seed)}, but {self.__class__.__name__} "
                 f"has output shape {self.value.shape}."
             )
         for module in self.modules:
             module.grad = np.zeros(np.shape(module.value))
-        self.grad = np.array(1.0)
+        self.grad = np.asarray(seed, dtype=float)
         parameter_grads = {}
         for module in reversed(self.modules):
             module._accumulate_input_grads()
@@ -253,12 +310,6 @@ class Module(metaclass=abc.ABCMeta):
 
 
 class ScalarFunctionModule(Module):
-    """A module defined by a function of plain numbers, applied elementwise.
-
-    Inputs and parameters are broadcast to a common shape, the scalar methods are
-    called once per element, and the results are assembled into arrays/Jacobians.
-    """
-
     @abc.abstractmethod
     def evaluate_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> float:
         raise NotImplementedError
@@ -292,8 +343,6 @@ class ScalarFunctionModule(Module):
         return shape, results
 
     def _broadcast_jacobian(self, partial: np.ndarray, input_shape: Tuple[int, ...]) -> np.ndarray:
-        """Expand elementwise partials (shaped like the output) into a full Jacobian of shape
-        output_shape + input_shape, for an input that was broadcast up to the output's shape."""
         output_shape = partial.shape
         input_size = int(np.prod(input_shape))
         source_index = np.broadcast_to(np.arange(input_size).reshape(input_shape), output_shape)
