@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import abc
-from typing import Callable, Union, List, TYPE_CHECKING, Set, Optional, Dict, Hashable, Tuple, Type
+from typing import Callable, Union, List, TYPE_CHECKING, Set, Optional, Dict, Tuple, Type
 import numpy as np
-from functools import cached_property
+from pathlib import Path
 from autograd.vector import KeyedVector, ValueDictType
 from autograd.util import to_numpy
 if TYPE_CHECKING:
@@ -18,15 +18,15 @@ if TYPE_CHECKING:
         LogarithmModule
     )
     from autograd.modules.activations import (
-        TanhModule,
-        ReLUModule
+        Tanh,
+        ReLU
     )
     from autograd.modules.scalars import Variable
-    from autograd.modules.composition import SingleInputFoldedModule, FoldedModule
+    from autograd.modules.composition import FoldedModule
 
 ModuleInputType = Union['Module', float, int, np.ndarray]
-ScalarResult = Union[float, Dict[str, float]]
-ScalarFn = Callable[[Dict[str, float], Dict[str, float]], ScalarResult]
+ScalarValueFn = Callable[[Dict[str, float], Dict[str, float]], float]
+ScalarPartialsFn = Callable[[Dict[str, float], Dict[str, float]], Dict[str, float]]
 
 class UnassignedError(Exception):
     pass
@@ -42,8 +42,8 @@ class Module(metaclass=abc.ABCMeta):
 
     def __init__(
         self,
-        inputs: Dict[str, Optional[Module]] = None,
-        parameters: ValueDictType = None
+        inputs: Optional[Dict[str, Optional[Module]]] = None,
+        parameters: Optional[ValueDictType] = None
     ):
         self.inputs: Dict[str, Module] = inputs or {}
         self.id = id(self)
@@ -52,8 +52,14 @@ class Module(metaclass=abc.ABCMeta):
         self.parameter_grads : Optional[KeyedVector] = None
         self.parameters = KeyedVector(parameters)
 
-    def set_parameters(self, parameters : KeyedVector):
-        self.parameters = parameters
+    def set_parameters(self, parameters : KeyedVector) -> None:
+        for name, value in parameters.items():
+            current = self.parameters[name]
+            if np.shape(value) != current.shape:
+                raise ValueError(
+                    f"Parameter `{name}` has shape {current.shape}, but got shape {np.shape(value)}"
+                )
+            current[...] = value
 
     def set_input(self, name : str, input_ : Optional[Module]):
         self.inputs[name] = input_
@@ -85,7 +91,7 @@ class Module(metaclass=abc.ABCMeta):
             input_._add_modules(modules, explored)
         modules.append(self)
 
-    @cached_property
+    @property
     def modules(self) -> List[Module]:
         modules = []
         self._add_modules(modules, set())
@@ -98,36 +104,39 @@ class Module(metaclass=abc.ABCMeta):
         return len(self.variables) > 0
 
     def assign_variables(self, variable_dict: ValueDictType):
+        variables = self.variables
         for name, value in variable_dict.items():
             value_ = to_numpy(value)
-            for variable in self.variables.get(name, []):
+            for variable in variables.get(name, []):
                 variable.assign_variables({name : value_})
 
-    def _get_ids_to_variables(self) -> Dict[int, Variable]:
-        variables: Dict[int, Variable] = {}
-        for input_ in self.input_modules():
-            variables = variables | input_._get_ids_to_variables()
-        return variables
-
-    def _get_names_to_variables(self) -> Dict[str, List[Variable]]:
-        ids_to_variables = self._get_ids_to_variables()
-        names_to_variables = {}
-        for _, variable in ids_to_variables.items():
-            if variable.name not in names_to_variables:
-                names_to_variables[variable.name] = []
-            names_to_variables[variable.name].append(variable)
+    @property
+    def variables(self) -> Dict[str, List[Variable]]:
+        from autograd.modules.scalars import Variable
+        names_to_variables: Dict[str, List[Variable]] = {}
+        for module in self.modules:
+            if isinstance(module, Variable):
+                names_to_variables.setdefault(module.name, []).append(module)
         return names_to_variables
 
-    @cached_property
-    def variables(self) -> Dict[str, List[Variable]]:
-        return self._get_names_to_variables()
+    def check_inputs(self) -> None:
+        for module in self.modules:
+            missing = module.missing_inputs()
+            if missing:
+                raise MissingInputError(
+                    f"{module.__class__.__name__} needs inputs {missing}"
+                )
+
+    def _sub_expression(self, input_ : Optional[Module]) -> str:
+        if input_ is None:
+            return "None"
+        return input_.expression()
 
     def expression(self) -> str:
         class_name = self.__class__.__name__
-        _sub_expression = lambda inp : inp.expression() if isinstance(inp, Module) else "None"
         input_str = ", ".join([
-            f"{name}={_sub_expression(inp)}"
-            for name, inp in self.inputs.items()
+            f"{name}={self._sub_expression(input_)}"
+            for name, input_ in self.inputs.items()
         ])
         return f"{class_name}({input_str})"
 
@@ -201,13 +210,13 @@ class Module(metaclass=abc.ABCMeta):
         from autograd.modules.arithmetic import LogarithmModule
         return self._create_module(LogarithmModule, [self])
 
-    def tanh(self) -> TanhModule:
-        from autograd.modules.activations import TanhModule
-        return self._create_module(TanhModule, [self])
+    def tanh(self) -> Tanh:
+        from autograd.modules.activations import Tanh
+        return self._create_module(Tanh, [self])
 
-    def relu(self) -> ReLUModule:
-        from autograd.modules.activations import ReLUModule
-        return self._create_module(ReLUModule, [self])
+    def relu(self) -> ReLU:
+        from autograd.modules.activations import ReLU
+        return self._create_module(ReLU, [self])
 
     def check_variables(self, variables: ValueDictType):
         for name in self.variables:
@@ -219,11 +228,11 @@ class Module(metaclass=abc.ABCMeta):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def d_inputs(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
+    def d_inputs(self, inputs : Dict[str, np.ndarray], grad : np.ndarray) -> KeyedVector:
         raise NotImplementedError
 
     @abc.abstractmethod
-    def d_parameters(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
+    def d_parameters(self, inputs : Dict[str, np.ndarray], grad : np.ndarray) -> KeyedVector:
         raise NotImplementedError
 
     def _input_values(self) -> Dict[str, np.ndarray]:
@@ -243,36 +252,25 @@ class Module(metaclass=abc.ABCMeta):
             variables_ = self._create_one_variable_map(variables)
         else:
             variables_ = variables
+        self.check_inputs()
         self.check_variables(variables_)
-        variables_numpy = {
-            key : to_numpy(value)
-            for key, value in variables_.items()
-        }
-        self.assign_variables(variables_numpy)
+        self.assign_variables(variables_)
         for module in self.modules:
             module.value = module.evaluate(module._input_values())
         return self.value
 
     def _accumulate_input_grads(self) -> None:
-        jacobians = self.d_inputs(self._input_values())
-        for name, jacobian in jacobians.items():
+        input_grads = self.d_inputs(self._input_values(), self.grad)
+        for name, input_grad in input_grads.items():
             input_module = self.inputs[name]
-            input_module.grad = input_module.grad + np.tensordot(
-                self.grad,
-                jacobian,
-                axes=self.grad.ndim
-            )
+            input_module.grad = input_module.grad + input_grad
 
     def _set_parameter_grads(self) -> None:
-        jacobians = self.d_parameters(self._input_values())
-        self.parameter_grads = KeyedVector({
-            parameter_name : np.tensordot(
-                self.grad,
-                jacobian,
-                axes=self.grad.ndim
-            )
-            for (parameter_name, jacobian) in jacobians.items()
-        })
+        self.parameter_grads = self.d_parameters(self._input_values(), self.grad)
+
+    def _backpropagate(self) -> None:
+        self._accumulate_input_grads()
+        self._set_parameter_grads()
 
     def fold(self, names : Optional[Dict[str, str]] = None, single_input: bool = False) -> FoldedModule:
         from autograd.modules.composition import SingleInputFoldedModule, FoldedModule
@@ -302,11 +300,45 @@ class Module(metaclass=abc.ABCMeta):
         self.grad = np.asarray(seed, dtype=float)
         parameter_grads = {}
         for module in reversed(self.modules):
-            module._accumulate_input_grads()
-            module._set_parameter_grads()
+            module._backpropagate()
             for name, grad in module.parameter_grads.items():
                 parameter_grads[(module.id, name)] = grad
         return KeyedVector(parameter_grads)
+
+    def _own_named_parameters(self) -> Dict[str, np.ndarray]:
+        return {
+            str(name) : value
+            for name, value in self.parameters.items()
+        }
+
+    def _named_parameters(self) -> Dict[str, np.ndarray]:
+        named_parameters = {}
+        for index, module in enumerate(self.modules):
+            for name, value in module._own_named_parameters().items():
+                named_parameters[f"{index}.{name}"] = value
+        return named_parameters
+
+    def save_parameters(self, path : Union[str, Path]) -> None:
+        with open(path, "wb") as file:
+            np.savez(file, **self._named_parameters())
+
+    def load_parameters(self, path : Union[str, Path]) -> None:
+        named_parameters = self._named_parameters()
+        with np.load(path) as saved:
+            saved_names = set(saved.files)
+            missing = named_parameters.keys() - saved_names
+            unexpected = saved_names - named_parameters.keys()
+            if missing or unexpected:
+                raise ValueError(
+                    f"Saved parameters don't match module; missing: {sorted(missing)}, "
+                    f"unexpected: {sorted(unexpected)}"
+                )
+            for name, value in named_parameters.items():
+                if saved[name].shape != value.shape:
+                    raise ValueError(
+                        f"Parameter `{name}` has shape {value.shape}, but saved shape is {saved[name].shape}"
+                    )
+                value[...] = saved[name]
 
 
 class ScalarFunctionModule(Module):
@@ -327,55 +359,59 @@ class ScalarFunctionModule(Module):
         raise NotImplementedError
 
     def _call_elementwise(
-        self, scalar_fn: ScalarFn, inputs: Dict[str, np.ndarray]
-    ) -> Tuple[Tuple[int, ...], Dict[Tuple[int, ...], ScalarResult]]:
-        parameters = self.parameters.to_dict()
-        arrays = np.broadcast_arrays(*inputs.values(), *parameters.values())
-        input_arrays = dict(zip(inputs.keys(), arrays[:len(inputs)]))
-        parameter_arrays = dict(zip(parameters.keys(), arrays[len(inputs):]))
-        shape = arrays[0].shape
-        results = {}
-        for index in np.ndindex(shape):
-            results[index] = scalar_fn(
-                {name: array[index].item() for name, array in input_arrays.items()},
-                {name: array[index].item() for name, array in parameter_arrays.items()},
-            )
-        return shape, results
-
-    def _broadcast_jacobian(self, partial: np.ndarray, input_shape: Tuple[int, ...]) -> np.ndarray:
-        output_shape = partial.shape
-        input_size = int(np.prod(input_shape))
-        source_index = np.broadcast_to(np.arange(input_size).reshape(input_shape), output_shape)
-        mask = source_index[..., None] == np.arange(input_size)
-        jacobian = partial[..., None] * mask
-        return jacobian.reshape(output_shape + tuple(input_shape))
-
-    def _jacobians(
         self,
-        shape: Tuple[int, ...],
-        results: Dict[Tuple[int, ...], Dict[str, float]],
+        scalar_fn: Union[ScalarValueFn, ScalarPartialsFn],
+        inputs: Dict[str, np.ndarray]
+    ) -> np.ndarray:
+        parameters = self.parameters.to_dict()
+        input_names = list(inputs)
+        parameter_names = list(parameters)
+        n_inputs = len(input_names)
+
+        def call(*values: float) -> Union[float, Dict[str, float]]:
+            return scalar_fn(
+                dict(zip(input_names, values[:n_inputs])),
+                dict(zip(parameter_names, values[n_inputs:])),
+            )
+
+        elementwise_fn = np.frompyfunc(call, n_inputs + len(parameter_names), 1)
+        return np.asarray(elementwise_fn(*inputs.values(), *parameters.values()), dtype=object)
+
+    def _partial(self, results: np.ndarray, name: str) -> np.ndarray:
+        select = np.frompyfunc(lambda partials : partials[name], 1, 1)
+        return np.asarray(select(results), dtype=float)
+
+    def _unbroadcast(self, value : np.ndarray, shape : Tuple[int, ...]) -> np.ndarray:
+        n_extra_axes = value.ndim - len(shape)
+        summed = value.sum(axis=tuple(range(n_extra_axes)))
+        broadcast_axes = tuple(
+            axis for axis, size in enumerate(shape)
+            if size == 1 and summed.shape[axis] != 1
+        )
+        return summed.sum(axis=broadcast_axes, keepdims=True).reshape(shape)
+
+    def _chain_partials(
+        self,
+        results: np.ndarray,
         original_shapes: Dict[str, Tuple[int, ...]],
+        grad: np.ndarray
     ) -> KeyedVector:
-        jacobians = {}
-        for name, original_shape in original_shapes.items():
-            partial = np.empty(shape)
-            for index, partials in results.items():
-                partial[index] = partials[name]
-            jacobians[name] = self._broadcast_jacobian(partial, original_shape)
-        return KeyedVector(jacobians)
+        return KeyedVector({
+            name : self._unbroadcast(grad * self._partial(results, name), original_shape)
+            for name, original_shape in original_shapes.items()
+        })
 
     def evaluate(self, inputs: Dict[str, np.ndarray]) -> np.ndarray:
-        shape, results = self._call_elementwise(self.evaluate_scalar, inputs)
-        output = np.empty(shape)
-        for index, value in results.items():
-            output[index] = value
-        return output
+        return np.asarray(self._call_elementwise(self.evaluate_scalar, inputs), dtype=float)
 
-    def d_inputs(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        shape, results = self._call_elementwise(self.d_inputs_scalar, inputs)
-        return self._jacobians(shape, results, {name: np.shape(value) for name, value in inputs.items()})
+    def d_inputs(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
+        results = self._call_elementwise(self.d_inputs_scalar, inputs)
+        input_shapes = {name: np.shape(value) for name, value in inputs.items()}
+        return self._chain_partials(results, input_shapes, grad)
 
-    def d_parameters(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        shape, results = self._call_elementwise(self.d_parameters_scalar, inputs)
+    def d_parameters(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
         parameter_shapes = {name: np.shape(value) for name, value in self.parameters.items()}
-        return self._jacobians(shape, results, parameter_shapes)
+        if not parameter_shapes:
+            return KeyedVector()
+        results = self._call_elementwise(self.d_parameters_scalar, inputs)
+        return self._chain_partials(results, parameter_shapes, grad)

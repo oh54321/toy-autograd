@@ -14,9 +14,9 @@ class Tanh(ScalarFunctionModule):
         return np.tanh(inputs["operand"] / self.temperature)
 
     def d_inputs_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> Dict[str, float]:
-        cosh = np.cosh(inputs["operand"])
+        cosh = np.cosh(inputs["operand"] / self.temperature)
         return {
-            "operand" : (1 / cosh) ** 2
+            "operand" : (1 / cosh) ** 2 / self.temperature
         }
 
     def d_parameters_scalar(self, inputs: Dict[str, float], parameters: Dict[str, float]) -> Dict[str, float]:

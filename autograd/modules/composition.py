@@ -1,9 +1,9 @@
 import re
 import abc
-from typing import Callable, Union, List, TYPE_CHECKING, Set, Optional, Dict, Hashable, Tuple, Type
+from typing import List, Set, Optional, Dict, Tuple
 import numpy as np
-from autograd.vector import KeyedVector, ValueDictType
-from autograd.modules.base import Module, ScalarFunctionModule, Optional
+from autograd.vector import KeyedVector
+from autograd.modules.base import Module
 from autograd.modules.scalars import Variable
 from autograd.modules.arithmetic import Identity
 from collections import deque
@@ -15,25 +15,7 @@ class ComposedModule(Module):
         inputs: Dict[str, Optional[Module]] = None
     ):
         super().__init__(inputs)
-        self._jacobian_cache : Optional[Tuple[KeyedVector, KeyedVector]] = None
         self.set_module_and_params()
-
-    def set_parameters(self, parameters : KeyedVector):
-        self.parameters = parameters
-        for submodule_id, module_parameters in self.parameters_by_submodule():
-            submodule = self.submodules[submodule_id]
-            submodule.set_parameters(module_parameters)
-
-    def parameters_by_submodule(self) -> Dict[str, KeyedVector]:
-        parameters = {}
-        for (submodule_id, parameter_id), value in parameters.items():
-            if submodule_id not in parameters:
-                parameters[submodule_id] = {}
-            parameters[submodule_id][parameter_id] = value
-        return {
-            key : KeyedVector(value)
-            for key, value in parameters
-        }
 
     def _marked_inputs(self) -> Dict[str, Module]:
         variables = {}
@@ -49,7 +31,7 @@ class ComposedModule(Module):
         self.network = self.build_network(self.network_variables)
         self.submodules = {
             id(submodule) : submodule
-            for submodule in self.module.modules
+            for submodule in self.network.modules
             if id(submodule) not in variable_ids
         }
         parameters = {}
@@ -65,40 +47,26 @@ class ComposedModule(Module):
         raise NotImplementedError
 
     def evaluate(self, inputs: Dict[str, np.ndarray]) -> np.ndarray:
-        self._jacobian_cache = None
         return self.network.forward(inputs)
 
-    def _compute_jacobians(self) -> Tuple[KeyedVector, KeyedVector]:
-        output_shape = self.network.value.shape
-        input_rows = {name : [] for name in self.network_variables}
-        parameter_rows = {}
-        for index in np.ndindex(output_shape):
-            seed = np.zeros(output_shape)
-            seed[index] = 1.0
-            parameter_grads = self.network.backward(seed)
-            for name, variable in self.network_variables.items():
-                input_rows[name].append(variable.grad)
-            for key, grad in parameter_grads.items():
-                parameter_rows.setdefault(key, []).append(grad)
+    def _own_named_parameters(self) -> Dict[str, np.ndarray]:
+        return self.network._named_parameters()
 
-        def _stack(rows : List[np.ndarray]) -> np.ndarray:
-            return np.stack(rows).reshape(output_shape + rows[0].shape)
+    def _backpropagate(self) -> None:
+        self.parameter_grads = self.network.backward(self.grad)
+        for name, variable in self.network_variables.items():
+            input_module = self.inputs[name]
+            input_module.grad = input_module.grad + variable.grad
 
-        return (
-            KeyedVector({name : _stack(rows) for name, rows in input_rows.items()}),
-            KeyedVector({key : _stack(rows) for key, rows in parameter_rows.items()}),
+    def d_inputs(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
+        raise NotImplementedError(
+            f"{self.__class__.__name__} backpropagates through its network instead of building a Jacobian"
         )
 
-    def _jacobians(self) -> Tuple[KeyedVector, KeyedVector]:
-        if self._jacobian_cache is None:
-            self._jacobian_cache = self._compute_jacobians()
-        return self._jacobian_cache
-
-    def d_inputs(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        return self._jacobians()[0]
-
-    def d_parameters(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        return self._jacobians()[1]
+    def d_parameters(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
+        raise NotImplementedError(
+            f"{self.__class__.__name__} backpropagates through its network instead of building a Jacobian"
+        )
 
 
 class FoldedModule(ComposedModule):
@@ -106,7 +74,7 @@ class FoldedModule(ComposedModule):
 
     def __init__(self, module : Module, names : Optional[Dict[str, str]] = None):
         self.module = self._replace_variable(module)
-        network_inputs, network_variables = self.get_inputs_and_variables(module)
+        network_inputs, network_variables = self.get_inputs_and_variables(self.module)
         self.folded_network_inputs = self._replace_keys(network_inputs, names)
         self.folded_network_variables = network_variables
         super().__init__(self._get_module_inputs())
@@ -177,7 +145,7 @@ class FoldedModule(ComposedModule):
         variables = {}
         self._get_inputs_and_variables_helper(module, set(), deque(), inputs, variables)
         if len(inputs) == 1:
-            inputs = {"input" : list(inputs.values())[0]}
+            inputs = {"x" : list(inputs.values())[0]}
         return inputs, variables
 
     def _extract_variable(self, name : str) -> Optional[str]:
@@ -206,15 +174,15 @@ class SingleInputFoldedModule(FoldedModule):
         module = self._replace_variable(module)
         network_inputs, _ = self.get_inputs_and_variables(module)
         names = {
-            name : "input"
+            name : "x"
             for name in network_inputs
         }
         super().__init__(module, names)
 
 class ResidualBlock(FoldedModule):
     def build_network(self, inputs: Dict[str, Optional[Module]]) -> Module:
-        input_module = inputs["input"]
-        for (name, parent) in self.folded_network_inputs["input"]:
+        input_module = inputs["x"]
+        for (name, parent) in self.folded_network_inputs["x"]:
             parent.set_input(name, input_module)
         return self.module + input_module
 

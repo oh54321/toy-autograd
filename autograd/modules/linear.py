@@ -20,7 +20,7 @@ class Linear(Module):
         self.input_dim = input_dim
         self.output_dim = output_dim
         if include_bias:
-            parameters['bias'] = np.zeros(output_dim)
+            parameters['bias'] = np.random.normal(0, std, output_dim)
         if inputs is not None:
             input_dict = {
                 f"input{idx}" : module
@@ -51,30 +51,24 @@ class Linear(Module):
         weights = self.parameters['weights']
         return total_input.dot(weights) + self.tiled_bias(total_input)
 
-    def d_inputs(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        total_input = sum(inputs.values())
-        batch_shape = total_input.shape[:-1]
-        batch_n_dim = len(batch_shape)
-        batch_shape_prod = int(np.prod(batch_shape))
-        delta = np.eye(batch_shape_prod).reshape((*batch_shape, *batch_shape))
-        d_inputs_mat = np.multiply.outer(delta, self.parameters['weights'])
-        index_order = np.concatenate((
-            np.arange(0, batch_n_dim),
-            np.array([2 * batch_n_dim + 1]),
-            np.arange(batch_n_dim, 2 * batch_n_dim),
-            np.array([2 * batch_n_dim])
-        ))
-        d_inputs_mat = d_inputs_mat.transpose(index_order)
+    def d_inputs(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
+        weights = self.parameters['weights']
+        input_grad = grad @ weights.T
         return KeyedVector({
-            name : d_inputs_mat
+            name : input_grad
             for name in inputs
         })
 
-    def d_parameters(self, inputs: Dict[str, np.ndarray]) -> KeyedVector:
-        total_input = sum(inputs.values())
-        d_input_dict = {
-            "weights" : np.multiply.outer(total_input, np.eye(self.output_dim, self.output_dim)).swapaxes(-2, -3)
-        }
-        if self.include_bias:
-            d_input_dict['bias'] = np.multiply.outer(np.ones(total_input.shape[:-1]), np.eye(self.output_dim))
-        return KeyedVector(d_input_dict)
+    def d_parameters(self, inputs: Dict[str, np.ndarray], grad: np.ndarray) -> KeyedVector:
+        input_batched = sum(inputs.values()).reshape((-1, self.input_dim))
+        grad_batched = grad.reshape((-1, self.output_dim))
+        weights_grad = input_batched.T @ grad_batched
+        if not self.include_bias:
+            return KeyedVector({
+                "weights" : weights_grad
+            })
+        bias_grad = grad_batched.sum(axis=0)
+        return KeyedVector({
+            "weights" : weights_grad,
+            "bias" : bias_grad
+        })

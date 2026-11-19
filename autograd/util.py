@@ -1,4 +1,4 @@
-from typing import Union, Tuple
+from typing import Union
 
 import numpy as np
 
@@ -7,9 +7,9 @@ def to_numpy(value : Union[np.ndarray, float, int]) -> np.ndarray:
         return np.array(value)
     return value
 
-def multidim_eye(shape: Tuple[int]) -> np.ndarray:
-    unique_elements = np.arange(np.prod(shape)).reshape(shape)
-    return np.equal.outer(unique_elements, unique_elements)
-
-def one_hot(k : int, n : int) -> np.ndarray:
-    return np.eye(n)[k]
+def categorical_to_one_hot(tensor: np.ndarray) -> np.ndarray:
+    min_ = tensor.min()
+    max_ = tensor.max()
+    eye_ = np.eye(max_-min_+1)
+    shifted_indices = tensor.reshape(-1) - min_
+    return np.take(eye_, shifted_indices, axis=0).reshape(tuple(tensor.shape) + (max_-min_+1,))
