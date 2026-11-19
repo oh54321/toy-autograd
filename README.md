@@ -1,12 +1,14 @@
 # toy-autograd
 
-This project is just the standard coding exercise to build a smaller, toy version of autograd to improve my understanding of the design of PyTorch's autograd. I approached this by taking my high-level understanding of autograd (i.e., we recursively use the chain rule to compute gradients throughout the network) and figured out myself the most efficient way to actually implement such an algorithm.
+This project is a standard coding exercise to build a **smaller, toy version of autograd** to improve my understanding of the design of PyTorch's autograd. I approached this by taking my high-level understanding of autograd (i.e., we recursively use the chain rule to compute gradients throughout the network) and *figured out myself* the most efficient way to actually implement an algorithm.
 
-I create modules for building MLPs and CNNs, and use these to train a CNN to do MNIST classification. Notably the field of inputs and outputs are full tensors, not just scalars, as some toy versions focus on.
+The resulting design was fairly similar to PyTorch, with a few key differences: the graph is built once with named `Variable` placeholders and then re-run on new inputs (rather than rebuilt on every forward pass), values and gradients are stored on the graph's nodes rather than on tensors, and each module owns its own parameters. Gradients are also recomputed from scratch on every `backward()` call rather than accumulated, so there's no need to zero them between steps.
+
+I create modules for building MLPs and CNNs, and use these to train a CNN to do MNIST classification. Notably the field of inputs and outputs are *full tensors* rather than scalars, as some toy versions focus on.
 
 We build graphs out of `Module` objects, call `forward()` to evaluate it, and call `backward()` to get the gradients for every parameter.
 
-I mostly coded everything by hand but used AI for some debugging and simple design tweaks.
+I primarily coded everything by hand but used AI for some debugging and simple design tweaks.
 
 ## What's in here
 
