@@ -1,45 +1,77 @@
 # toy-autograd
 
-This project is a standard coding exercise to build a **smaller, toy version of autograd** to improve my understanding of the design of PyTorch's autograd. I approached this by taking my high-level understanding of autograd (i.e., we recursively use the chain rule to compute gradients throughout the network) and *figured out myself* the most efficient way to actually implement an algorithm.
+A small autograd library written from scratch in NumPy. I built it to understand how PyTorch's autograd works, and it's good enough to train a CNN to 98% on MNIST.
 
-The resulting design was fairly similar to PyTorch, with a few key differences: the graph is built once with named `Variable` placeholders and then re-run on new inputs (rather than rebuilt on every forward pass), values and gradients are stored on the graph's nodes rather than on tensors, and each module owns its own parameters. Gradients are also recomputed from scratch on every `backward()` call rather than accumulated, so there's no need to zero them between steps.
+## Why
 
-I create modules for building MLPs and CNNs, and use these to train a CNN to do MNIST classification. Notably the field of inputs and outputs are *full tensors* rather than scalars, as some toy versions focus on.
+I knew the high-level idea (use the chain rule recursively to get gradients through a network) but not how you'd actually build it. So I tried to work out the implementation myself before looking at how PyTorch does it.
 
-We build graphs out of `Module` objects, call `forward()` to evaluate it, and call `backward()` to get the gradients for every parameter.
+It ended up pretty close to PyTorch, with a few differences:
 
-I primarily coded everything by hand but used AI for some debugging and simple design tweaks.
+- You build the graph once with named `Variable`s and then re-run it on new inputs, instead of rebuilding it every forward pass.
+- Values and gradients live on the graph nodes, not on tensors.
+- Each module owns its own parameters.
+- `backward()` recomputes gradients from scratch, so you don't have to zero them between steps.
+
+Everything works on full tensors, not just scalars like a lot of toy versions.
+
+I wrote most of it by hand and used AI for some debugging and small design tweaks.
+
+## Quick example
+
+```python
+import numpy as np
+from autograd.modules.scalars import Variable
+
+x = Variable("x")
+y = Variable("y")
+f = (x * y + x.exp()).log()
+
+f.forward({"x": np.array(1.0), "y": np.array(3.0)})
+f.backward()
+print(x.grad, y.grad)  # 1.0 0.1749
+```
+
+You can call `forward()` again with new values and reuse the same graph. `backward()` also returns the gradients for every parameter in the graph, which is what the optimizer uses.
 
 ## What's in here
 
-- Arithmetic: `+ - * /`, `**`, unary `-`, `exp` and `log`, all with NumPy broadcasting. If you mix in plain numbers or arrays they get wrapped as `Constant`s automatically.
-- Activations: `ReLU`, `Tanh`, `Sigmoid`, `GELU`.
-- Layers: `Linear`, `Convolution` (odd kernel sizes, same padding), `MaxPool`, `Softmax`.
-- Shape ops: `Index`, `Stack`, `Concat`, `Reshape`, `Flatten`.
-- Losses: `MSELoss` and `CrossEntropyLoss`.
-- Composition: `Sequential`, `ResidualBlock`, and `Module.fold()`, which wraps any subgraph up as a single module.
-- If you want a new elementwise op, you can subclass `ScalarFunctionModule` and just write the scalar version. Broadcasting (and summing the gradients back down afterwards) is handled for you.
-- Training: there's only plain gradient descent for now (`GradientDescentOptimizer`). `Trainer` runs minibatch epochs and can plot the loss curve.
-- You can save and load parameters as `.npz` files.
+- **Arithmetic:** `+ - * /`, `**`, negation, `exp`, `log`, all with NumPy broadcasting. Plain numbers and arrays get wrapped as `Constant`s automatically.
+- **Activations:** `ReLU`, `Tanh`, `Sigmoid`, `GELU`
+- **Layers:** `Linear`, `Convolution` (odd kernel sizes, same padding), `MaxPool`, `Softmax`
+- **Shape ops:** `Index`, `Stack`, `Concat`, `Reshape`, `Flatten`
+- **Losses:** `MSELoss`, `CrossEntropyLoss`
+- **Composition:** `Sequential`, `ResidualBlock`, and `Module.fold()`, which wraps any subgraph into a single module
+- **Training:** plain gradient descent (`GradientDescentOptimizer`) and a `Trainer` that runs minibatch epochs and plots the loss
+- Saving and loading parameters as `.npz` files
 
-## Results
+To add a new elementwise op, subclass `ScalarFunctionModule` and write the scalar version. Broadcasting and summing gradients back down are handled for you.
 
-The MNIST notebook is in `training/mnist.ipynb`. The model is:
+## MNIST
+
+The notebook is at `training/mnist.ipynb`. The model is:
 
 ```
 Conv(1->8, 3x3) -> ReLU -> MaxPool(2) -> Conv(8->16, 3x3) -> ReLU -> MaxPool(2)
   -> Flatten -> Linear(784->10) -> Softmax, cross-entropy loss
 ```
 
-I trained it with SGD (lr 0.1, batch size 25) for 3 epochs over the 60k training images, and it gets 98.28% on the full 10k test set.
+Trained with SGD (lr 0.1, batch size 25) for 3 epochs on the 60k training images, it gets 98.28% on the 10k test set.
 
-## Running it
+To run it:
 
-To train:
-
-```
+```bash
 pip install -r requirements.txt jupyter
 PYTHONPATH=$PWD jupyter execute --inplace training/mnist.ipynb
 ```
 
-MNIST gets downloaded through `kagglehub`. The trained weights are cached in `training/models/mnist_cnn.npz`, so if you want to train from scratch, either delete that file or set `retrain = True` in the notebook.
+MNIST downloads through `kagglehub`. Trained weights are saved to `training/models/mnist_cnn.npz`, so delete that file or set `retrain = True` in the notebook if you want to train from scratch.
+
+## Tests
+
+```bash
+pip install pytest
+PYTHONPATH=$PWD pytest test
+```
+
+Most modules are checked against numerical gradients (`test/gradcheck.py`).

@@ -8,3 +8,9 @@ __pycache__/
 .ipynb_checkpoints/
 .pytest_cache/
 data/
+*.pyc
+*.egg-info/
+.env
+.vscode/
+.idea/
+.DS_Store
