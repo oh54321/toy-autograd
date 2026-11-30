@@ -1,6 +1,6 @@
 # toy-autograd
 
-A small autograd library written from scratch in NumPy. I built this primarily to understand how PyTorch's autograd works, and used the library to train a CNN to 98% on MNIST.
+This is one of many examples of a small autograd library written from scratch in NumPy. I built this primarily to understand how PyTorch's autograd works, and used the library to train a CNN to 98% on MNIST.
 
 I wrote most of the library by hand and used agents for debugging, smaller design tweaks, and some cleanup.
 
